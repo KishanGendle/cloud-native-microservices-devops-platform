@@ -1,0 +1,56 @@
+
+name: CloudMart Docker Build CI
+
+on:
+  push:
+    branches:
+      - main
+      - feature/phase-01-product-service
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  docker-build:
+    name: Build ${{ matrix.service }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: auth-service
+            image: cloudmart-auth
+          - service: user-service
+            image: cloudmart-user
+          - service: product-service
+            image: cloudmart-product
+          - service: cart-service
+            image: cloudmart-cart
+          - service: order-service
+            image: cloudmart-order
+          - service: payment-service
+            image: cloudmart-payment
+          - service: inventory-service
+            image: cloudmart-inventory
+          - service: notification-service
+            image: cloudmart-notification
+          - service: api-gateway
+            image: cloudmart-api-gateway
+          - service: frontend
+            image: cloudmart-frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./services/${{ matrix.service }}
+          file: ./services/${{ matrix.service }}/Dockerfile
+          push: false
+          tags: ${{ matrix.image }}:ci
