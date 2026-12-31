@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import jwt
+import requests
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
@@ -14,31 +15,29 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 JWT_SECRET = os.getenv("JWT_SECRET")
+ORDER_SERVICE_URL = os.getenv(
+    "ORDER_SERVICE_URL",
+    "http://localhost:5005"
+).rstrip("/")
 
 if not JWT_SECRET or len(JWT_SECRET) < 32:
-    raise RuntimeError(
-        "JWT_SECRET must be at least 32 characters long"
-    )
+    raise RuntimeError("JWT_SECRET must be at least 32 characters long")
 
 JWT_ALGORITHM = "HS256"
-
-PAYMENT_METHODS = {
-    "UPI",
-    "CARD",
-    "NETBANKING",
-    "WALLET"
-}
+PAYMENT_METHODS = {"UPI", "CARD", "NETBANKING", "WALLET"}
 
 # Temporary in-memory payment storage
 payments = {}
 
 
+def current_time():
+    return datetime.now(timezone.utc).isoformat()
+
+
 def token_required(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
-        auth_header = request.headers.get(
-            "Authorization", ""
-        )
+        auth_header = request.headers.get("Authorization", "")
 
         if not auth_header.startswith("Bearer "):
             return jsonify({
@@ -53,7 +52,6 @@ def token_required(func):
                 JWT_SECRET,
                 algorithms=[JWT_ALGORITHM]
             )
-
             request.user_id = int(payload["sub"])
 
         except (
@@ -71,10 +69,6 @@ def token_required(func):
     return wrapper
 
 
-def current_time():
-    return datetime.now(timezone.utc).isoformat()
-
-
 def get_owned_payment(payment_id):
     payment = payments.get(payment_id)
 
@@ -85,6 +79,66 @@ def get_owned_payment(payment_id):
         return None
 
     return payment
+
+
+def notify_order_service(order_id, payment_status, token):
+    """
+    Notify Order Service about the payment result.
+    Forward the customer's JWT so Order Service can
+    verify ownership of the order.
+    """
+    url = (
+        f"{ORDER_SERVICE_URL}/orders/"
+        f"{order_id}/payment-result"
+    )
+
+    try:
+        response = requests.post(
+            url,
+            json={"status": payment_status},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json"
+            },
+            timeout=5
+        )
+
+        try:
+            response_data = response.json()
+        except ValueError:
+            response_data = {}
+
+        if response.ok:
+            return {
+                "status": "SYNCED",
+                "response": response_data
+            }
+
+        logger.error(
+            "Order sync failed: order=%s status=%s response=%s",
+            order_id,
+            response.status_code,
+            response.text[:500]
+        )
+
+        return {
+            "status": "PENDING",
+            "error": response_data.get(
+                "error",
+                "Order Service rejected payment update"
+            )
+        }
+
+    except requests.RequestException as error:
+        logger.exception(
+            "Order Service communication failed for order=%s",
+            order_id
+        )
+
+        return {
+            "status": "PENDING",
+            "error": str(error)
+        }
 
 
 # Health check
@@ -111,25 +165,19 @@ def create_payment():
     simulate = data.get("simulate", "success")
 
     if not isinstance(order_id, str) or not order_id.strip():
-        return jsonify({
-            "error": "Order ID is required"
-        }), 400
+        return jsonify({"error": "Order ID is required"}), 400
 
     if (
         type(amount) not in (int, float)
         or not 0 < amount <= 10000000
     ):
-        return jsonify({
-            "error": "Invalid payment amount"
-        }), 400
+        return jsonify({"error": "Invalid payment amount"}), 400
 
     if (
         not isinstance(method, str)
         or method.upper() not in PAYMENT_METHODS
     ):
-        return jsonify({
-            "error": "Invalid payment method"
-        }), 400
+        return jsonify({"error": "Invalid payment method"}), 400
 
     if simulate not in ("success", "failure"):
         return jsonify({
@@ -151,16 +199,9 @@ def create_payment():
             }), 409
 
     payment_id = str(uuid4())
+    transaction_id = "TXN-" + uuid4().hex[:16].upper()
 
-    transaction_id = (
-        "TXN-" + uuid4().hex[:16].upper()
-    )
-
-    status = (
-        "SUCCESS"
-        if simulate == "success"
-        else "FAILED"
-    )
+    status = "SUCCESS" if simulate == "success" else "FAILED"
 
     payment = {
         "payment_id": payment_id,
@@ -175,10 +216,9 @@ def create_payment():
     }
 
     if status == "FAILED":
-        payment["failure_reason"] = (
-            "Simulated payment failure"
-        )
+        payment["failure_reason"] = "Simulated payment failure"
 
+    # Store payment before notifying Order Service
     payments[payment_id] = payment
 
     logger.info(
@@ -189,13 +229,28 @@ def create_payment():
         request.user_id
     )
 
+    # Notify Order Service about success/failure
+    token = request.headers.get("Authorization").split(" ", 1)[1]
+
+    order_sync = notify_order_service(
+        order_id,
+        status,
+        token
+    )
+
+    payment["order_sync_status"] = order_sync["status"]
+
+    if order_sync["status"] != "SYNCED":
+        payment["order_sync_error"] = order_sync.get("error")
+
     return jsonify({
         "message": (
             "Payment successful"
             if status == "SUCCESS"
             else "Payment failed"
         ),
-        "payment": payment
+        "payment": payment,
+        "order_sync": order_sync
     }), 201
 
 
@@ -216,37 +271,25 @@ def get_payments():
 
 
 # Get individual payment
-@app.route(
-    "/payments/<payment_id>",
-    methods=["GET"]
-)
+@app.route("/payments/<payment_id>", methods=["GET"])
 @token_required
 def get_payment(payment_id):
     payment = get_owned_payment(payment_id)
 
     if not payment:
-        return jsonify({
-            "error": "Payment not found"
-        }), 404
+        return jsonify({"error": "Payment not found"}), 404
 
-    return jsonify({
-        "payment": payment
-    }), 200
+    return jsonify({"payment": payment}), 200
 
 
 # Refund successful payment
-@app.route(
-    "/payments/<payment_id>/refund",
-    methods=["POST"]
-)
+@app.route("/payments/<payment_id>/refund", methods=["POST"])
 @token_required
 def refund_payment(payment_id):
     payment = get_owned_payment(payment_id)
 
     if not payment:
-        return jsonify({
-            "error": "Payment not found"
-        }), 404
+        return jsonify({"error": "Payment not found"}), 404
 
     if payment["status"] != "SUCCESS":
         return jsonify({

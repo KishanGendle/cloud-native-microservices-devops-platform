@@ -38,7 +38,12 @@ SERVICES = {
 
 # Routes that do not require JWT authentication.
 PUBLIC_ROUTES = {
+    # Auth public routes
     ("GET", "/api/auth/health"),
+    ("POST", "/api/auth/auth/register"),
+    ("POST", "/api/auth/auth/login"),
+
+    # Service health routes
     ("GET", "/api/users/health"),
     ("GET", "/api/products/health"),
     ("GET", "/api/cart/health"),
