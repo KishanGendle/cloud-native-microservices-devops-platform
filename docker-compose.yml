@@ -1,0 +1,148 @@
+
+services:
+
+  auth-service:
+    image: cloudmart-auth:v1
+    container_name: cloudmart-auth
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "5001:5001"
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  user-service:
+    image: cloudmart-user:v1
+    container_name: cloudmart-user
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "5002:5002"
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  product-service:
+    image: cloudmart-product:v1
+    container_name: cloudmart-product
+    ports:
+      - "5003:5003"
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  cart-service:
+    image: cloudmart-cart:v1
+    container_name: cloudmart-cart
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "5004:5004"
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  order-service:
+    build:
+      context: ./services/order-service
+      dockerfile: Dockerfile
+    image: cloudmart-order:v1
+    container_name: cloudmart-order
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      INVENTORY_SERVICE_URL: http://inventory-service:5007
+    ports:
+      - "5005:5005"
+    depends_on:
+      - inventory-service
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  payment-service:
+    build:
+      context: ./services/payment-service
+      dockerfile: Dockerfile
+    image: cloudmart-payment:v1
+    container_name: cloudmart-payment
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      ORDER_SERVICE_URL: http://order-service:5005
+    ports:
+      - "5006:5006"
+    depends_on:
+      - order-service
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  inventory-service:
+    image: cloudmart-inventory:v1
+    container_name: cloudmart-inventory
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "5007:5007"
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  notification-service:
+    image: cloudmart-notification:v1
+    container_name: cloudmart-notification
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "5008:5008"
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+  api-gateway:
+    build:
+      context: ./services/api-gateway
+      dockerfile: Dockerfile
+    image: cloudmart-api-gateway:v1
+    container_name: cloudmart-api-gateway
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      AUTH_SERVICE_URL: http://auth-service:5001
+      USER_SERVICE_URL: http://user-service:5002
+      PRODUCT_SERVICE_URL: http://product-service:5003
+      CART_SERVICE_URL: http://cart-service:5004
+      ORDER_SERVICE_URL: http://order-service:5005
+      PAYMENT_SERVICE_URL: http://payment-service:5006
+      INVENTORY_SERVICE_URL: http://inventory-service:5007
+      NOTIFICATION_SERVICE_URL: http://notification-service:5008
+    ports:
+      - "5050:5000"
+    depends_on:
+      - auth-service
+      - user-service
+      - product-service
+      - cart-service
+      - order-service
+      - payment-service
+      - inventory-service
+      - notification-service
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+  frontend:
+    build:
+      context: ./services/frontend
+      dockerfile: Dockerfile
+    image: cloudmart-frontend:v1
+    container_name: cloudmart-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - api-gateway
+    networks:
+      - cloudmart-network
+    restart: unless-stopped
+
+networks:
+  cloudmart-network:
+    driver: bridge
